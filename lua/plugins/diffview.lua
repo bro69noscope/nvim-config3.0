@@ -1,6 +1,6 @@
 return {
   -- "sindrets/diffview.nvim",
-  "dlyongemallo/diffview.nvim", -- fork of repo with some fixes over last 2 years
+  "dlyongemallo/diffview.nvim", -- maintained fork
   enabled = true,
   keys = {
     { "<leader>god", "<cmd>DiffviewOpen<cr>", desc = "DiffView" },
