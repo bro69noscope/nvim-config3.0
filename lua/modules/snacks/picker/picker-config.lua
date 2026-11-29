@@ -29,7 +29,7 @@ local shared_deps = {
 
 M.shared_configs = require("modules.snacks.picker.shared-configs")
 
-return {
+local config = {
   formatters = { file = { truncate = 80, filename_first = true } },
   layouts = require("modules.snacks.picker.layouts.custom-layouts"),
   previewers = {
@@ -120,12 +120,6 @@ return {
     insert_relative_path = function(picker)
       M.path_inserts.insert_relative_path(picker)
     end,
-    clip_full_path = function(picker)
-      M.yank_entries.clip_full_path(picker)
-    end,
-    yank_filename = function(picker)
-      M.yank_entries.yank_filename(picker)
-    end,
     yank_entry = function(picker)
       M.yank_entries.yank_entry(picker)
     end,
@@ -173,8 +167,6 @@ return {
         -- Path inserts and yanks
         ["-"] = { "insert_relative_path", desc = "Insert rel path" },
         ["="] = { "insert_absolute_path", desc = "Insert abs path" },
-        ["+"] = { "clip_full_path", desc = "Clip full path" },
-        ["gy"] = { "yank_filename", desc = "Yank fname" },
         ["gf"] = { "grep_filename", desc = "Grep fname" },
         ["gF"] = { "grep_full_filename", desc = "Grep fname+.ext" },
         ["O"] = { { "pick_win", "jump" }, desc = "Pick win + jump" },
@@ -200,8 +192,6 @@ return {
     },
     list = {
       keys = {
-        ["+"] = { "clip_full_path", desc = "Clip full path" },
-        ["gy"] = { "yank_filename", desc = "Yank fname" },
         ["gf"] = { "grep_filename", desc = "Grep fname" },
         ["gF"] = { "grep_full_filename", desc = "Grep fname+.ext" },
         ["O"] = { { "pick_win", "jump" }, desc = "Pick win + jump" },
@@ -224,3 +214,42 @@ return {
     },
   },
 }
+
+-- Path yank and clip variants (gyp, gyP, +p, +P, ...), in the input and list windows
+local branch_keys = config.sources.git_branches.win
+for name, action in pairs(M.yank_entries.path_yank.actions) do
+  config.actions[name] = action
+end
+for lhs, key in pairs(M.yank_entries.path_yank.keys) do
+  config.win.input.keys[lhs] = key
+  config.win.list.keys[lhs] = key
+  branch_keys.input.keys[lhs] = false
+  branch_keys.list.keys[lhs] = false
+end
+
+vim.api.nvim_create_autocmd("FileType", {
+  group = vim.api.nvim_create_augroup("snacks_picker_path_yank_groups", { clear = true }),
+  pattern = { "snacks_picker_input", "snacks_picker_list" },
+  callback = function(args)
+    vim.schedule(function()
+      if not vim.api.nvim_buf_is_valid(args.buf) then
+        return
+      end
+
+      local has_variants = vim.api.nvim_buf_call(args.buf, function()
+        return vim.fn.maparg("gyp", "n", false, true).buffer == 1
+      end)
+
+      if not has_variants then
+        return
+      end
+
+      require("which-key").add({
+        { "gy", group = "Yank path", buffer = args.buf, icon = "" },
+        { "+", group = "Clip path", buffer = args.buf, icon = "📋" },
+      }, { notify = false })
+    end)
+  end,
+})
+
+return config
