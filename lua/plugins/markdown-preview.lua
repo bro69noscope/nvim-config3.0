@@ -1,13 +1,29 @@
+local notyfi = Notyfi.bind()
+local dotfiles = require("config.dotfiles")
+
 return {
   -- "iamcco/markdown-preview.nvim",
   "sammaji/markdown-preview.nvim", -- maintained fork
+  enabled = true,
   cmd = { "MarkdownPreviewToggle", "MarkdownPreview", "MarkdownPreviewStop" },
-  opts = {},
+  opts = function()
+    -- nil falls back to the default browser
+    local browser = dotfiles.shared_path("opera_browser")
+    return { browser = browser and { browser } or nil }
+  end,
   ft = "markdown",
   keys = {
     {
       "<leader>mp",
-      "<cmd>MarkdownPreviewToggle<cr>",
+      -- The server sets g:mkdp_clients_active when the page connects or closes.
+      function()
+        if vim.g.mkdp_clients_active == 1 then
+          vim.cmd("MarkdownPreviewStop")
+          notyfi("Markdown preview closed")
+        else
+          vim.cmd("MarkdownPreview")
+        end
+      end,
       ft = "markdown",
       desc = "MD preview in browser",
     },
