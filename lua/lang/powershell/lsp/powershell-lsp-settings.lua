@@ -36,6 +36,9 @@ M.powershell_es = {
       scriptAnalysis = { enable = true },
       codeFormatting = { preset = "OTBS" },
     },
+    files = {
+      exclude = { ["**/.claude/worktrees/**"] = true },
+    },
   },
   --- @diagnostic disable-next-line: unused-local
   on_attach = function(client, bufnr)
