@@ -1,5 +1,5 @@
 local notyfi = Notyfi.bind()
-local dotfiles = require("config.dotfiles")
+local shared_paths = require("config.dotfiles.shared-paths")
 
 return {
   -- "iamcco/markdown-preview.nvim",
@@ -8,7 +8,7 @@ return {
   cmd = { "MarkdownPreviewToggle", "MarkdownPreview", "MarkdownPreviewStop" },
   opts = function()
     -- nil falls back to the default browser
-    local browser = dotfiles.shared_path("opera_browser")
+    local browser = shared_paths.path("opera_browser")
     return { browser = browser and { browser } or nil }
   end,
   ft = "markdown",

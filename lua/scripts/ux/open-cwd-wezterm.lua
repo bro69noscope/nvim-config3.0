@@ -1,22 +1,8 @@
 local M = {}
 
-local function find_up(rel)
-  local src = debug.getinfo(1, "S").source:sub(2)
-  src = vim.uv.fs_realpath(src) or src
-
-  for dir in vim.fs.parents(src) do
-    local p = dir .. "/" .. rel
-    if vim.uv.fs_stat(p) then
-      return p
-    end
-  end
-end
-
--- this is located in the dotfiles/ parent repo
-local paths_file = find_up("windows/shared/wezterm/wezterm-paths.txt")
-
 local sock_dir = vim.fn.expand("~/.local/share/wezterm")
 local excluded_titles = { "[[NVIM-SCRATCH]]", "WezTerm - secondary" }
+local shared_paths = require("config.dotfiles.shared-paths")
 
 local function prune_dead_sockets()
   for name in vim.fs.dir(sock_dir) do
@@ -31,22 +17,11 @@ local function prune_dead_sockets()
 end
 
 local function wezterm_bin()
-  if not paths_file then
-    return nil
-  end
-
-  if vim.fn.filereadable(paths_file) == 0 then
-    return nil
-  end
-
-  for _, line in ipairs(vim.fn.readfile(paths_file)) do
-    line = vim.trim(line)
-    if line ~= "" and line:sub(1, 1) ~= "#" then
-      -- list holds wezterm-gui.exe; cli needs wezterm.exe next to it
-      local cli = line:gsub("wezterm%-gui%.exe$", "wezterm.exe")
-      if vim.uv.fs_stat(cli) then
-        return cli
-      end
+  for _, gui in ipairs(shared_paths.paths("wezterm_gui")) do
+    -- list holds wezterm-gui.exe; cli needs wezterm.exe next to it
+    local cli = gui:gsub("wezterm%-gui%.exe$", "wezterm.exe")
+    if vim.uv.fs_stat(cli) then
+      return cli
     end
   end
 end
