@@ -12,16 +12,7 @@ return {
           },
         },
       },
-    })
-
-    -- Disable ahk tree-sitter highlighting
-    vim.api.nvim_create_autocmd("FileType", {
-      pattern = "autohotkey",
-      callback = function()
-        vim.schedule(function()
-          vim.treesitter.stop()
-        end)
-      end,
+      nohighlight = { "autohotkey" }, -- lsp is better
     })
   end,
 }
