@@ -17,8 +17,12 @@ local function insert_path(picker, use_relative)
     table.insert(lines, path)
   end
 
+  local prev_win = vim.fn.win_getid(vim.fn.winnr("#"))
+  if prev_win ~= 0 and not vim.w[prev_win].snacks_layout then
+    picker.main = prev_win
+  end
+
   picker:close()
-  -- Insert the paths, one path for each line
   vim.api.nvim_put(lines, "c", false, true)
 end
 
