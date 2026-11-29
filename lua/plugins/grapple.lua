@@ -9,13 +9,13 @@ return {
         {
           name = GrappleReviewScope,
           desc = "Review tags (per git root)",
-          cache = { event = { "BufEnter", "FocusGained" }, debounce = 1000 },
+          -- The root comes from the cwd: only a cwd change can change it.
+          cache = { event = "DirChanged" },
           resolver = function()
-            local git = vim.fs.find(".git", { upward = true, stop = vim.uv.os_homedir() })[1]
-            if not git then
+            local root = require("modules.grapple.review-scope").root()
+            if not root then
               return
             end
-            local root = vim.fn.fnamemodify(git, ":h")
             return root .. "#" .. GrappleReviewScope, root
           end,
         },
@@ -46,6 +46,20 @@ return {
         require("grapple").use_scope(GrappleReviewScope)
       end,
       desc = "Grapple use " .. GrappleReviewScope .. " scope",
+    },
+    {
+      "g<m-u>",
+      function()
+        require("modules.grapple.review-scope").tag_unstaged()
+      end,
+      desc = "Grapple: review unstaged here",
+    },
+    {
+      "g<m-s-u>",
+      function()
+        require("modules.grapple.review-scope").tag_unstaged(true)
+      end,
+      desc = "Grapple: review all unstaged",
     },
     {
       "g=",

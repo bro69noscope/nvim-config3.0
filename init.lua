@@ -1,5 +1,6 @@
 _G.OnWindows = vim.fn.has("win32") == 1 or vim.fn.has("win64") == 1
 _G.Logger = require("config.custom-logging")
+_G.Notyfi = require("config.notyfi")
 _G.RepeatablePairs = require("config.repeatable-pairs")
 _G.OnNeovide = require("config.neovide")
 
