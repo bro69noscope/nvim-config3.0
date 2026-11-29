@@ -8,7 +8,7 @@ return {
     workspaces = {
       {
         name = "streaming",
-        path = "~/myfiles/documents/obsidian-vaults/streaming",
+        path = "~/myfiles/git-repos/obsidian-vaults/streaming",
       },
     },
 
