@@ -27,12 +27,37 @@ local function next_available_path(path)
   return candidate
 end
 
+--- Same as snacks' `explorer_paste`, but keep directories in the register: snacks filters the
+--- entries with `filereadable()`, which returns 0 for a directory.
+---@param picker snacks.Picker
+local function explorer_paste(picker)
+  local Actions = require("snacks.explorer.actions")
+  local Tree = require("snacks.explorer.tree")
+
+  local reg = vim.v.register or "+"
+  local files = vim.split(vim.fn.getreg(reg) or "", "\n", { plain = true })
+  files = vim.tbl_filter(function(file)
+    return file ~= "" and vim.uv.fs_stat(file) ~= nil
+  end, files)
+
+  if #files == 0 then
+    return Snacks.notify.warn(("The `%s` register does not contain any files"):format(reg))
+  end
+  local dir = picker:dir()
+  Snacks.picker.util.copy(files, dir)
+  Tree:refresh(dir)
+  Tree:open(dir)
+  Actions.update(picker, { target = dir })
+end
+
 function M.setup()
   local util = require("snacks.picker.util")
   local orig_copy_path = util.copy_path
   util.copy_path = function(from, to)
     return orig_copy_path(from, next_available_path(to))
   end
+
+  require("snacks.explorer.actions").actions.explorer_paste = explorer_paste
 end
 
 return M

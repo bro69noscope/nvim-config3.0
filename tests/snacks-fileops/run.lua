@@ -206,8 +206,25 @@ local function run()
   copy({ "does/not/exist.txt" }, "dst")
   check("copy missing source doesn't create target", not exists("dst/exist.txt"))
 
-  out("--- EXPLORER_MOVE ACTION ---")
+  out("--- EXPLORER_PASTE ACTION ---")
   local actions = require("snacks.explorer.actions").actions
+
+  -- a yanked directory must be pasted with its children (snacks drops it: filereadable() == 0)
+  write("yankdir/sub/y.txt", "Y")
+  write("yank.txt", "YF")
+  vim.fn.setreg(vim.v.register, p("yankdir") .. "\n" .. p("yank.txt"), "l")
+  local paste_ok, paste_err = pcall(actions.explorer_paste, {
+    dir = function()
+      return p("pasted")
+    end,
+  })
+  check(
+    "explorer_paste copies a yanked directory with children",
+    read("pasted/yankdir/sub/y.txt") == "Y" and read("pasted/yank.txt") == "YF",
+    paste_ok and "no error" or ("post-paste error ignored: " .. tostring(paste_err))
+  )
+
+  out("--- EXPLORER_MOVE ACTION ---")
 
   -- fake picker: only what explorer_move needs; stub the confirm so the action runs
   write("src/m1.txt", "M1")
