@@ -1,5 +1,5 @@
 -- Headless test of snacks move/rename/copy behaviour with our patches
--- (modules.snacks.rename-debug, move-debug, safe-copy).
+-- (modules.snacks.rename-debug, safe-copy).
 --
 -- Run from the config root:
 --   nvim --headless -c "luafile tests/snacks-fileops/run.lua" -c "qa!"
@@ -122,6 +122,35 @@ local function run()
     "move empty directory",
     move("empty", "dst/empty") and exists("dst/empty") and not exists("empty")
   )
+  -- an explorer watch on a child dir holds a handle (EPERM on Windows) until rename-debug closes it
+  write("watched/child/w.txt", "W")
+  local watch = require("snacks.explorer.watch")
+  watch.start(p("watched/child"))
+  check(
+    "move dir with explorer-watched child",
+    move("watched", "dst/watched")
+      and read("dst/watched/child/w.txt") == "W"
+      and watch._watches[p("watched/child")]:is_closing()
+  )
+
+  -- the explorer re-watches the old path before its tree drops the moved node: no ENOENT
+  local errors = {}
+  local orig_error = Snacks.notify.error
+  Snacks.notify.error = function(msg)
+    errors[#errors + 1] = msg
+  end
+  watch.start(p("watched/child"))
+  Snacks.notify.error = orig_error
+  check("no re-watch of the moved dir's old path", #errors == 0, errors[1])
+
+  -- a failed move releases the closed entries, so the explorer watches them again
+  write("kept/child/k.txt", "K")
+  watch.start(p("kept/child"))
+  check(
+    "failed move releases the closed watch",
+    move("kept", "kept/child/kept") == false and watch._watches[p("kept/child")] == nil
+  )
+  watch.abort()
   check(
     "move missing source fails cleanly",
     move("nope/missing.txt", "dst/missing.txt") == false and not exists("dst/missing.txt")
@@ -177,16 +206,10 @@ local function run()
   copy({ "does/not/exist.txt" }, "dst")
   check("copy missing source doesn't create target", not exists("dst/exist.txt"))
 
-  out("--- EXPLORER_MOVE ACTION (move-debug wrapper) ---")
+  out("--- EXPLORER_MOVE ACTION ---")
   local actions = require("snacks.explorer.actions").actions
-  local wrapped = debug.getinfo(actions.explorer_move, "S").source:find("move%-debug") ~= nil
-  check(
-    "explorer_move is wrapped by move-debug",
-    wrapped,
-    debug.getinfo(actions.explorer_move, "S").source
-  )
 
-  -- fake picker: only what the wrapper and the log need; stub the confirm so the original runs
+  -- fake picker: only what explorer_move needs; stub the confirm so the action runs
   write("src/m1.txt", "M1")
   local fake = {
     selected = function()

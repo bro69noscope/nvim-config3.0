@@ -64,7 +64,6 @@ return {
   config = function(_, opts)
     require("snacks").setup(opts)
     require("modules.snacks.rename-debug").setup()
-    require("modules.snacks.move-debug").setup()
   end,
   keys = {
 
