@@ -8,7 +8,7 @@ vim.api.nvim_create_autocmd("User", {
     Snacks.toggle.diagnostics():map("<leader>xt")
     Snacks.toggle
       .option("conceallevel", { off = 0, on = vim.o.conceallevel > 0 and vim.o.conceallevel or 2 })
-      :map("<leader>uC")
+      :map("<leader>mc")
     Snacks.toggle.treesitter():map("<leader>uT")
     Snacks.toggle.inlay_hints():map("<leader>uh")
 

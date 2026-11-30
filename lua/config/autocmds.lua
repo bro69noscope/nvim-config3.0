@@ -326,3 +326,14 @@ for _, key in ipairs({ "*", "#", "g*", "g#" }) do
     vim.cmd.normal({ vim.v.count1 .. key, bang = true })
   end, { desc = "Search word, mark origin (s)" })
 end
+
+-- Enable conceal for files in an Obsidian vault
+vim.api.nvim_create_autocmd("BufWinEnter", {
+  group = vim.api.nvim_create_augroup("ObsidianConceal", { clear = true }),
+  callback = function(args)
+    if vim.bo[args.buf].buftype == "" and vim.fs.root(args.buf, ".obsidian") then
+      vim.o.conceallevel = 2
+      return true
+    end
+  end,
+})
