@@ -82,6 +82,7 @@ M.convert_path_separators = function()
     row = (vim.o.lines - height) / 2,
     style = "minimal",
     border = "rounded",
+    zindex = 1000,
     title = {
       text(" Path Separator Converter, 1: "),
       code("\\"),
