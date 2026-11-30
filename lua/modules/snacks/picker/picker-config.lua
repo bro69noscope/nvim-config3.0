@@ -18,6 +18,7 @@ M.grep_actions = require("modules.snacks.picker.actions.grep-actions")
 M.git_status_all = require("modules.snacks.picker.sources.git-status-all")
 M.rescope_picker = require("modules.snacks.picker.actions.rescope-picker").rescope
 M.open_image = require("modules.snacks.picker.actions.open-image")
+M.swap_path_separators = require("modules.snacks.picker.actions.swap-path-separators")
 
 local shared_deps = {
   case_aware_grep = M.case_aware_grep,
@@ -136,6 +137,7 @@ local config = {
       M.grapple_replace(picker, GrappleReviewScope, true, true)
     end,
     flash = M.setup_flash,
+    swap_path_separators = M.swap_path_separators,
     confirm = function(picker, item, action)
       if M.open_image.try_open(item) then
         return
@@ -185,6 +187,7 @@ local config = {
         ["<F4>"] = { "scope_to_git", mode = { "n", "i" }, desc = "Scope: git root" },
         ["<F5>"] = { "scope_to_cwd", mode = { "n", "i" }, desc = "Scope: cwd" },
         ["<F6>"] = { "scope_to_all", mode = { "n", "i" }, desc = "Scope: all" },
+        ["<F7>"] = { "swap_path_separators", mode = { "n", "i" }, desc = "Swap / and \\" },
 
         [RightWindowBind] = { "focus_preview", mode = { "i", "n" }, desc = "Focus preview" },
         [LeftWindowBind] = { "focus_list", mode = { "i", "n" }, desc = "Focus list" },
