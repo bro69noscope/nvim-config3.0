@@ -2,7 +2,6 @@ local M = {}
 local lazygit_term = {
   buf = nil,
   win = nil,
-  apply_cwd = false,
 }
 
 local function notify_error(msg)
@@ -17,8 +16,6 @@ local function lg_float_term(opts)
   local cmd
   if OnWindows then
     cmd = { "cmd.exe", "/C", "lazygit" }
-
-    -- Handle arguments for Windows
     if opts.cmd_args then
       if type(opts.cmd_args) == "string" then
         table.insert(cmd, opts.cmd_args)
@@ -30,7 +27,6 @@ local function lg_float_term(opts)
     end
   else
     cmd = "lazygit"
-    -- Handle arguments for non-Windows
     if opts.cmd_args then
       if type(opts.cmd_args) == "string" then
         cmd = cmd .. " " .. opts.cmd_args
@@ -58,7 +54,6 @@ local function lg_float_term(opts)
 
   lazygit_term.buf = buf
   lazygit_term.win = float
-  lazygit_term.apply_cwd = false
 
   local backdrop = require("scripts.ui.create-backdrop-window")
   local bd = backdrop.open({ blend = 40 })
@@ -93,7 +88,7 @@ local function lg_float_term(opts)
           return OnWindows and p:lower() or p
         end
 
-        if lazygit_term.apply_cwd and newdir ~= "" and key(newdir) ~= key(vim.fn.getcwd()) then
+        if newdir ~= "" and key(newdir) ~= key(vim.fn.getcwd()) then
           vim.cmd.cd(vim.fn.fnameescape(newdir))
           vim.notify("cwd -> " .. vim.fn.getcwd(), vim.log.levels.INFO, { title = "Lazygit" })
         end
@@ -107,7 +102,6 @@ local function lg_float_term(opts)
 
         lazygit_term.buf = nil
         lazygit_term.win = nil
-        lazygit_term.apply_cwd = false
       end)
     end,
   })
@@ -177,12 +171,6 @@ function M.start_lazygit(opts)
     ),
     { noremap = true, silent = true }
   )
-
-  -- Quit lazygit and apply its cwd to nvim
-  vim.keymap.set("t", "<m-q>", function()
-    lazygit_term.apply_cwd = true
-    vim.fn.chansend(vim.b[float_term.buf].terminal_job_id, "q")
-  end, { buffer = float_term.buf, silent = true, desc = "Lazygit quit + cd" })
 
   vim.api.nvim_buf_set_keymap(
     float_term.buf,
