@@ -1,10 +1,12 @@
 local M = {}
 
+local notyfi = Notyfi.bind()
+
 local ahk_exe =
   require("lang.autohotkey.lsp.autohotkey-lsp-settings").ahk2.init_options.InterpreterPath
 
 local focus_script =
-  vim.fs.joinpath(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2)), "focus-obsidian.ahk")
+  vim.fs.joinpath(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2)), "focus.ahk")
 
 -- Open the current file in Obsidian. Then AHK activates the Obsidian window and clicks in it.
 function M.open_current_file()
@@ -22,10 +24,7 @@ function M.open_current_file()
   vim.system({ ahk_exe, "/ErrorStdOut", focus_script }, {}, function(res)
     if res.code ~= 0 then
       vim.schedule(function()
-        vim.notify(
-          ("focus-obsidian.ahk failed (exit %d): %s"):format(res.code, res.stderr),
-          vim.log.levels.WARN
-        )
+        notyfi(("focus.ahk failed (exit %d): %s"):format(res.code, res.stderr), vim.log.levels.WARN)
       end)
     end
   end)
