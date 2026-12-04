@@ -320,6 +320,20 @@ vim.api.nvim_create_autocmd("FileType", {
   end,
 })
 
+-- Open quickfix/location list windows shorter than the default 10.
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "qf",
+  callback = function(args)
+    local win = vim.fn.bufwinid(args.buf)
+    if win == -1 or vim.w[win].qf_height_set then
+      return
+    end
+
+    vim.w[win].qf_height_set = true
+    vim.api.nvim_win_set_height(win, 9)
+  end,
+})
+
 -- Mark our location before a */# jump, so we can jump back to it
 for _, key in ipairs({ "*", "#", "g*", "g#" }) do
   vim.keymap.set("n", key, function()
