@@ -69,6 +69,7 @@ return {
 
     map_moves(move.goto_next_start, {
       ["]f"] = { query = "@definition.name", desc = "Next definition name" },
+      ["]F"] = { query = "@function.outer", desc = "Next function start" },
       ["]c"] = { query = "@class.outer", desc = "Next class start" },
       ["]a"] = { query = "@parameter.inner", desc = "Next parameter" },
       ["]n"] = { query = "@number.inner", desc = "Next number" },
@@ -109,6 +110,7 @@ return {
 
     map_moves(move.goto_previous_start, {
       ["[f"] = { query = "@definition.name", desc = "Prev. definition name" },
+      ["[F"] = { query = "@function.outer", desc = "Prev. function start" },
       ["[c"] = { query = "@class.outer", desc = "Prev. class start" },
       ["[a"] = { query = "@parameter.inner", desc = "Prev. parameter" },
       ["[n"] = { query = "@number.inner", desc = "Prev. number" },
