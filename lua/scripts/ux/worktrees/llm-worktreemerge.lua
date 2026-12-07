@@ -775,7 +775,20 @@ local function read_point(target, cb)
   end)
 end
 
---- The points of point's chain, the first pull first
+---@param target Worktree
+---@param point UndoPoint with a prev
+---@param cb fun(prev: UndoPoint?, err: string?)
+local function read_prev_point(target, point, cb)
+  local sha = assert(point.prev)
+  git({ "log", "-1", "--format=%H%n%P%n%B", sha }, target.path, function(l)
+    if l.code ~= 0 then
+      return cb(nil, "Could not read " .. sha .. ": " .. vim.trim(l.stderr or ""))
+    end
+
+    cb(parse_point(sha, l.stdout))
+  end)
+end
+
 ---@param target Worktree
 ---@param point UndoPoint
 ---@param cb fun(points: UndoPoint[]?, err: string?)
@@ -787,12 +800,7 @@ local function read_chain(target, point, cb)
       return cb(vim.iter(points):rev():totable())
     end
 
-    git({ "log", "-1", "--format=%H%n%P%n%B", p.prev }, target.path, function(l)
-      if l.code ~= 0 then
-        return cb(nil, "Could not read " .. p.prev .. ": " .. vim.trim(l.stderr or ""))
-      end
-
-      local prev, err = parse_point(p.prev, l.stdout)
+    read_prev_point(target, p, function(prev, err)
       if not prev then
         return cb(nil, err)
       end
@@ -818,7 +826,7 @@ local function pull_undone(target, point, tree, cb)
     git({ "diff", "--name-only", "-z", before, rev }, target.path, function(d)
       if d.code ~= 0 then
         notify(
-          "Could not check if the last review pull was undone, the chain goes on:\n"
+          "Could not check if a review pull was undone, the chain goes on:\n"
             .. vim.trim(d.stderr or ""),
           vim.log.levels.WARN
         )
@@ -867,7 +875,7 @@ local function save_undo(p, tree, review, cb)
 
     read_point(target, function(prev, err)
       if err then
-        notify("The review pull starts a new chain:\n" .. err, vim.log.levels.WARN)
+        notify("The review pull starts a new chain, got err:\n" .. err, vim.log.levels.WARN)
       end
 
       if not (prev and prev.review) then
@@ -879,14 +887,43 @@ local function save_undo(p, tree, review, cb)
           return next(nil)
         end
 
-        pull_undone(target, prev, tree, function(undone)
-          if undone then
-            notify("The last review pull was undone: this review pull starts a new chain")
-            return next(nil)
-          end
+        local skipped = 0
 
-          next(prev.sha)
-        end)
+        ---@param point UndoPoint
+        local function link(point)
+          pull_undone(target, point, tree, function(undone)
+            if not undone then
+              if skipped > 0 then
+                notify(("%d undone review pull(s) left out of the chain"):format(skipped))
+              end
+
+              return next(point.sha)
+              -- limitation: only undone pulls at the end of the chain are left out: the walk stops
+              -- at the first pull still on disk, so an undone pull before that one stays in the
+              -- chain, and its code will be staged.
+            end
+
+            skipped = skipped + 1
+
+            if not point.prev then
+              notify("The review pulls were undone: this review pull starts a new chain")
+              return next(nil)
+            end
+
+            read_prev_point(target, point, function(before, rerr)
+              if not before then
+                local msg = "The review pull starts a new chain"
+                  .. (rerr and "\ngot err: " .. rerr or "")
+                notify(msg, vim.log.levels.WARN)
+                return next(nil)
+              end
+
+              link(before)
+            end)
+          end)
+        end
+
+        link(prev)
       end)
     end)
   end
@@ -2211,7 +2248,7 @@ end
 --- restore_staging_after_review puts it back after you commit.
 ---
 --- - `all`: the review pulls on the same HEAD are a chain. Stage the code of each of them, one pull
---- after the other. A review pull starts a new chain when you undid all the code of the last one.
+--- after the other. A pull whose code you undid by hand is left out of the chain.
 ---@param opts? StageReviewOpts
 function M.stage_review(opts)
   opts = opts or {}
