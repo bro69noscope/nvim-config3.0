@@ -1159,12 +1159,6 @@ function M.pull_from_llm_worktree(opts)
   end)
 end
 
----@class UndoPoint: UndoMessage
----@field ref string ref of the undo point commit, its tree is the target files before the pull
----@field parents CommitSha[] HEAD at the pull, then the staging commit if any
-
---- Read target's undo point: this is the state target was in before its most recent pull. That is,
---- until an undo or a `send_review` deletes it.
 ---@param target Worktree
 ---@param cb fun(point: UndoPoint, head: CommitSha) head: target's HEAD now
 local function load_undo(target, cb)
@@ -1219,7 +1213,6 @@ local function read_undo(target, cb)
   end)
 end
 
---- Apply the changes of tree since base on top of head
 ---@param target Worktree
 ---@param base CommitSha
 ---@param head CommitSha
