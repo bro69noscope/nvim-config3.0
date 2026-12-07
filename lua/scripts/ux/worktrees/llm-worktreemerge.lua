@@ -821,7 +821,7 @@ local function save_undo(p, tree, review, cb)
 
     read_point(target, function(prev, err)
       if err then
-        Logger.warn("the review pull starts a new chain: " .. err, CTX)
+        notify("The review pull starts a new chain:\n" .. err, vim.log.levels.WARN)
       end
 
       if not (prev and prev.review) then
@@ -881,7 +881,10 @@ local function record_pulled(p)
   local function save(commit)
     git({ "update-ref", pulled_ref(target, llm), commit }, target.path, function(r)
       if r.code ~= 0 then
-        Logger.warn("could not record the pulled state: " .. vim.trim(r.stderr or ""), CTX)
+        notify(
+          "Could not record the pulled state:\n" .. vim.trim(r.stderr or ""),
+          vim.log.levels.WARN
+        )
       end
     end)
   end
@@ -892,7 +895,10 @@ local function record_pulled(p)
 
   git({ "rev-parse", llm.branch }, target.path, function(r)
     if r.code ~= 0 then
-      return Logger.warn("could not record the pulled state: " .. vim.trim(r.stderr or ""), CTX)
+      return notify(
+        "Could not record the pulled state:\n" .. vim.trim(r.stderr or ""),
+        vim.log.levels.WARN
+      )
     end
     save(vim.trim(r.stdout))
   end)
