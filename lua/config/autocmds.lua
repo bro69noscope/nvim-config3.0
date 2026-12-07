@@ -330,7 +330,7 @@ vim.api.nvim_create_autocmd("FileType", {
     end
 
     vim.w[win].qf_height_set = true
-    vim.api.nvim_win_set_height(win, 9)
+    vim.api.nvim_win_set_height(win, 8)
   end,
 })
 
