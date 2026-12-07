@@ -805,6 +805,52 @@ local function read_chain(target, point, cb)
   walk(point)
 end
 
+---@param target Worktree
+---@param point UndoPoint
+---@param tree FilesTree target's files on disk now
+---@param cb fun(undone: boolean)
+local function pull_undone(target, point, tree, cb)
+  local before = point.sha .. "^{tree}"
+
+  ---@param rev string
+  ---@param next fun(paths: string[])
+  local function changed(rev, next)
+    git({ "diff", "--name-only", "-z", before, rev }, target.path, function(d)
+      if d.code ~= 0 then
+        notify(
+          "Could not check if the last review pull was undone, the chain goes on:\n"
+            .. vim.trim(d.stderr or ""),
+          vim.log.levels.WARN
+        )
+        return cb(false)
+      end
+
+      next(vim.split(d.stdout, "\0", { plain = true, trimempty = true }))
+    end)
+  end
+
+  changed(assert(point.review), function(c)
+    if #c == 0 then
+      return cb(false)
+    end
+
+    changed(tree, function(now)
+      local pulled = {}
+      for _, path in ipairs(c) do
+        pulled[path] = true
+      end
+
+      for _, path in ipairs(now) do
+        if pulled[path] then
+          return cb(false)
+        end
+      end
+
+      cb(true)
+    end)
+  end)
+end
+
 ---@param p Pull
 ---@param tree FilesTree target's files on disk before the pull, from working_tree
 ---@param review TreeSha? review pull only: the merged tree, what send_review diffs the tweaks from
@@ -829,7 +875,18 @@ local function save_undo(p, tree, review, cb)
       end
 
       must({ "rev-parse", "HEAD" }, target.path, what, function(head)
-        next(head == prev.parents[1] and prev.sha or nil)
+        if head ~= prev.parents[1] then
+          return next(nil)
+        end
+
+        pull_undone(target, prev, tree, function(undone)
+          if undone then
+            notify("The last review pull was undone: this review pull starts a new chain")
+            return next(nil)
+          end
+
+          next(prev.sha)
+        end)
       end)
     end)
   end
@@ -2157,7 +2214,7 @@ end
 --- restore_staging_after_review puts it back after you commit.
 ---
 --- - `all`: the review pulls on the same HEAD are a chain. Stage the code of each of them, one pull
---- after the other.
+--- after the other. A review pull starts a new chain when you undid all the code of the last one.
 ---@param opts? StageReviewOpts
 function M.stage_review(opts)
   opts = opts or {}
