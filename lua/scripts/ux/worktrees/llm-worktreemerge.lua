@@ -126,7 +126,7 @@ local function target_key(target)
   return target.is_main_wt and "-main" or assert(target.branch, "linked worktree has no branch")
 end
 
---- What the last pull of llm into target brought in, the base of the next pull
+--- What the last pull of llm into target brought in, the base of the next pull.
 ---@param target Worktree
 ---@param llm Worktree
 ---@return string
@@ -137,6 +137,10 @@ end
 --- The undo point of target's last pull ("pull"), or the blob listing the files that pull left
 --- conflicted, NUL-separated ("conflicts"), or the staging that stage_review removed, as a
 --- commit whose parent is HEAD at that time ("staging"). One slot per target.
+---
+--- the pull ref is written by `save_undo`
+--- the conflicts ref is written by `record_conflicts`
+--- the staging ref is written by `stage_review`
 ---@param target Worktree
 ---@param type "pull"|"conflicts"|"staging"
 ---@return string
@@ -675,10 +679,12 @@ end
 ---@class UndoMessage
 ---@field branch string branch of the LLM worktree that was pulled
 ---@field pulled CommitSha|"none" pulled mark before the pull, "none" = there was none
----@field review TreeSha? review pull only: the merged tree
+---@field review TreeSha? review pull only: pre-pull files + pulled code, + conflict markers if any
+---@field prev CommitSha? review pull only: the undo point of the review pull before, on the same
+--- HEAD. The review pulls linked this way are a chain. nil = this pull starts the chain
 
 local UNDO_SUBJECT = "worktreemerge undo point"
-local UNDO_KEYS = { "branch", "pulled", "review" }
+local UNDO_KEYS = { "branch", "pulled", "review", "prev" }
 
 ---@param m UndoMessage
 ---@return string
@@ -714,6 +720,91 @@ local function parse_undo_message(text)
   return m
 end
 
+---@class UndoPoint: UndoMessage
+---@field ref string ref of the undo point commit, its tree is the target files before the pull
+---@field sha CommitSha the undo point commit
+---@field parents CommitSha[] HEAD at the pull, then the staging commit if any
+
+---@param ref string the undo point's ref, or its sha for an earlier point of a chain
+---@param out string the commit's "<sha>\n<parents>\n<message>"
+---@return UndoPoint? point
+---@return string? err
+local function parse_point(ref, out)
+  local sha, parent_line, contents = out:match("^([^\n]*)\n([^\n]*)\n(.*)$")
+  local parents = vim.split(parent_line or "", " ", { plain = true, trimempty = true })
+  local m = parse_undo_message(contents or "")
+
+  if not m then
+    local subject = (contents or ""):match("^[^\n]*")
+    return nil, ("%s does not point to an undo point (commit message: %q)"):format(ref, subject)
+  end
+
+  -- `m.prev` is the last parent ONLY so that git gc keeps the chain. (added by `save_undo`)
+  -- Remove it from the parents table, so that it is { HEAD, staging? } as the readers expect.
+  if m.prev and parents[#parents] == m.prev then
+    table.remove(parents)
+  end
+
+  ---@type UndoPoint
+  return {
+    ref = ref,
+    sha = sha,
+    parents = parents,
+    branch = m.branch,
+    pulled = m.pulled,
+    review = m.review,
+    prev = m.prev,
+  }
+end
+
+---@param target Worktree
+---@param cb fun(point: UndoPoint?, err: string?) point nil and err nil: there is no undo point
+local function read_point(target, cb)
+  local undo = undo_ref(target, "pull")
+  local fmt = "--format=%(objectname)%0a%(parent)%0a%(contents)"
+  git({ "for-each-ref", fmt, undo }, target.path, function(l)
+    if l.code ~= 0 then
+      return cb(nil, "Could not read " .. undo .. ": " .. vim.trim(l.stderr or ""))
+    end
+
+    if l.stdout == "" then
+      return cb(nil)
+    end
+
+    cb(parse_point(undo, l.stdout))
+  end)
+end
+
+--- The points of point's chain, the first pull first
+---@param target Worktree
+---@param point UndoPoint
+---@param cb fun(points: UndoPoint[]?, err: string?)
+local function read_chain(target, point, cb)
+  local points = { point }
+
+  local function walk(p)
+    if not p.prev then
+      return cb(vim.iter(points):rev():totable())
+    end
+
+    git({ "log", "-1", "--format=%H%n%P%n%B", p.prev }, target.path, function(l)
+      if l.code ~= 0 then
+        return cb(nil, "Could not read " .. p.prev .. ": " .. vim.trim(l.stderr or ""))
+      end
+
+      local prev, err = parse_point(p.prev, l.stdout)
+      if not prev then
+        return cb(nil, err)
+      end
+
+      table.insert(points, prev)
+      walk(prev)
+    end)
+  end
+
+  walk(point)
+end
+
 ---@param p Pull
 ---@param tree FilesTree target's files on disk before the pull, from working_tree
 ---@param review TreeSha? review pull only: the merged tree, what send_review diffs the tweaks from
@@ -722,32 +813,62 @@ local function save_undo(p, tree, review, cb)
   local target, llm, staged = p.target, p.llm, p.staged
   local what = "Saving the undo point (nothing changed yet)"
 
-  git({ "rev-parse", "--verify", "-q", pulled_ref(target, llm) }, target.path, function(pr)
-    local msg = undo_message({
-      branch = llm.branch,
-      pulled = pr.code == 0 and vim.trim(pr.stdout) or "none",
-      review = review,
-    })
+  ---@param next fun(prev: CommitSha?) the undo point of the pull before in the chain
+  local function chain(next)
+    if not review then
+      return next(nil)
+    end
 
-    local function save(parents)
-      local args = vim.list_extend({ "commit-tree", tree, "-p", "HEAD" }, parents)
-      vim.list_extend(args, { "-m", msg })
-      must(args, target.path, what, function(point)
-        must({ "update-ref", undo_ref(target, "pull"), point }, target.path, what, function()
-          must({ "update-ref", "-d", undo_ref(target, "conflicts") }, target.path, what, function()
-            cb()
+    read_point(target, function(prev, err)
+      if err then
+        Logger.warn("the review pull starts a new chain: " .. err, CTX)
+      end
+
+      if not (prev and prev.review) then
+        return next(nil)
+      end
+
+      must({ "rev-parse", "HEAD" }, target.path, what, function(head)
+        next(head == prev.parents[1] and prev.sha or nil)
+      end)
+    end)
+  end
+
+  chain(function(prev)
+    git({ "rev-parse", "--verify", "-q", pulled_ref(target, llm) }, target.path, function(pr)
+      local msg = undo_message({
+        branch = llm.branch,
+        pulled = pr.code == 0 and vim.trim(pr.stdout) or "none",
+        review = review,
+        prev = prev,
+      })
+
+      local function save(parents)
+        local args = vim.list_extend({ "commit-tree", tree, "-p", "HEAD" }, parents)
+        if prev then
+          -- this parent is only so that git gc keeps the chain
+          vim.list_extend(args, { "-p", prev })
+        end
+        vim.list_extend(args, { "-m", msg })
+
+        must(args, target.path, what, function(point)
+          must({ "update-ref", undo_ref(target, "pull"), point }, target.path, what, function()
+            local del = { "update-ref", "-d", undo_ref(target, "conflicts") }
+            must(del, target.path, what, function()
+              cb()
+            end)
           end)
         end)
+      end
+
+      if not staged then
+        return save({})
+      end
+
+      local wrap = { "commit-tree", staged, "-p", "HEAD", "-m", "worktreemerge staging" }
+      must(wrap, target.path, what, function(s)
+        save({ "-p", s })
       end)
-    end
-
-    if not staged then
-      return save({})
-    end
-
-    local wrap = { "commit-tree", staged, "-p", "HEAD", "-m", "worktreemerge staging" }
-    must(wrap, target.path, what, function(s)
-      save({ "-p", s })
     end)
   end)
 end
@@ -984,7 +1105,7 @@ end
 
 ---@class PullOpts
 ---@field again? boolean ignore the last pull and merge from the common commit
----@field review? boolean only the pulled code is unstaged, for send_review to send with your tweaks
+---@field review? boolean only the pulled code is unstaged, for send_review to send with our tweaks
 
 ---@param opts? PullOpts
 function M.pull_from_llm_worktree(opts)
@@ -1162,39 +1283,18 @@ end
 ---@param target Worktree
 ---@param cb fun(point: UndoPoint, head: CommitSha) head: target's HEAD now
 local function load_undo(target, cb)
-  local undo = undo_ref(target, "pull") -- the ref was created by `save_undo`
-  local fmt = "--format=%(parent)%0a%(contents)"
-  git({ "for-each-ref", fmt, undo }, target.path, function(l)
-    if l.code ~= 0 then
-      local err = vim.trim(l.stderr or "")
-      return notify("Could not read " .. undo .. ": " .. err, vim.log.levels.ERROR)
+  read_point(target, function(point, err)
+    if err then
+      return notify(err, vim.log.levels.ERROR)
     end
 
-    if l.stdout == "" then
+    if not point then
       return notify("No pull to undo", vim.log.levels.WARN)
-    end
-
-    local parent_line, contents = l.stdout:match("^([^\n]*)\n(.*)$")
-    local parents = vim.split(parent_line or "", " ", { plain = true, trimempty = true })
-    local m = parse_undo_message(contents or "")
-
-    if not m then
-      local subject = (contents or ""):match("^[^\n]*")
-      return notify(
-        ("%s does not point to an undo point (commit message: %q)"):format(undo, subject),
-        vim.log.levels.ERROR
-      )
     end
 
     local what = "rev-parse HEAD in " .. label(target)
     must({ "rev-parse", "HEAD" }, target.path, what, function(h)
-      cb({
-        ref = undo,
-        parents = parents,
-        branch = m.branch,
-        pulled = m.pulled,
-        review = m.review,
-      }, h)
+      cb(point, h)
     end)
   end)
 end
@@ -1286,6 +1386,7 @@ function M.catch_up_pull()
       rebase("the files before the pull", point.ref .. "^{tree}", nil, function(files_tree)
         rebase("the review result", point.review, nil, function(review)
           rebase("the staging before the pull", staging, "ours", function(staged)
+            -- no `prev`: the earlier pulls of the chain stay on the old HEAD
             local msg = undo_message({
               branch = point.branch,
               pulled = point.pulled,
@@ -1410,8 +1511,6 @@ function M.restore_resolved_staging()
   end
 
   with_target(function(_, target)
-    local undo = undo_ref(target, "pull")
-
     git({ "cat-file", "blob", undo_ref(target, "conflicts") }, target.path, function(c)
       if c.code ~= 0 then
         return notify("No conflicted pull to restore the staging of", vim.log.levels.WARN)
@@ -1425,9 +1524,16 @@ function M.restore_resolved_staging()
           return notify("Resolve these first:\n" .. unmerged, vim.log.levels.WARN)
         end
 
-        -- parent 2 = the staging before the pull, none = nothing was staged (parent 1 = HEAD)
-        git({ "rev-parse", "--verify", "-q", undo .. "^2" }, target.path, function(p)
-          local source = p.code == 0 and vim.trim(p.stdout) or undo .. "^1"
+        read_point(target, function(point, err)
+          if not point then
+            return notify(
+              "Could not read the pull, nothing changed:\n" .. (err or "no undo point"),
+              vim.log.levels.ERROR
+            )
+          end
+
+          -- parent 2 = the staging before the pull, none = nothing was staged (parent 1 = HEAD)
+          local source = point.parents[2] or point.parents[1]
           local restore = {
             "--literal-pathspecs",
             "restore",
@@ -1697,6 +1803,7 @@ end
 --- For use after a review pull. Sends all files of target to the LLM worktree that the review
 --- pull came from: your edits, the pulled code and your tweaks. Then reverts target to before
 --- the review pull.
+---
 --- The LLM worktree gets two commits on top of target's HEAD:
 ---   "review: before user tweaks": the files after the review pull (point.review)
 ---   "review: user tweaks": the files now. `git show HEAD` shows only your tweaks.
@@ -1780,7 +1887,8 @@ function M.send_review(opts)
 end
 
 ---@class StageReviewOpts
----@field with_staged? boolean keep the staging from before the pull too
+---@field with_staged? boolean stage the pulled code on top of the pre-pull staging, not on HEAD
+---@field all? boolean stage the code of all the review pulls of the chain, not only the last one
 
 --- The line regions of the conflict blocks (<<<<<<< to >>>>>>>)
 ---@param text string
@@ -1801,17 +1909,212 @@ local function marker_blocks(text)
   return blocks
 end
 
+local MARKER_RE = "^(<<<<<<<|=======|>>>>>>>)([[:space:]]|$)"
+
+--- The merged tree of a review pull, with our resolution of each conflict block
 ---@param target Worktree
 ---@param point UndoPoint
----@param cb fun(tree: TreeSha?, err: string?, note: string?) note: what stays unstaged
-local function review_result(target, point, cb)
+---@param after string? tree-ish with the resolution: the files before the next pull of the chain.
+--- nil = point is the last pull, the resolution is on disk
+---@param cb fun(tree: TreeSha?, err: string?, note: string?)
+local function review_result(target, point, after, cb)
+  local review = assert(point.review)
+
+  ---@param paths string[] the files that the pull left conflicted
+  local function resolve(paths)
+    local list = table.concat(paths, "\n")
+    local idx = vim.fn.tempname()
+    local env = { GIT_INDEX_FILE = idx }
+
+    local function done(tree, err, note)
+      os.remove(idx)
+      cb(tree, err, note)
+    end
+
+    local function step(args, next, stdin)
+      git(args, target.path, function(r)
+        if r.code ~= 0 then
+          return done(nil, vim.trim(r.stderr or ""))
+        end
+
+        next(r.stdout or "")
+      end, env, stdin)
+    end
+
+    local blocks, whole = {}, {}
+
+    local function scan(i, next)
+      local path = paths[i]
+      if not path then
+        return next()
+      end
+
+      git({ "cat-file", "blob", review .. ":" .. path }, target.path, function(b)
+        local found = b.code == 0 and marker_blocks(b.stdout) or {}
+        if #found > 0 then
+          blocks[path] = found
+        else
+          table.insert(whole, path)
+        end
+
+        scan(i + 1, next)
+      end)
+    end
+
+    local function add_whole(next)
+      if #whole == 0 then
+        return next()
+      end
+
+      local add = after and { "--literal-pathspecs", "restore", "--source=" .. after, "--staged" }
+        or { "--literal-pathspecs", "add", "-A" }
+      vim.list_extend(add, { "--pathspec-from-file=-", "--pathspec-file-nul" })
+      step(add, next, table.concat(whole, "\0"))
+    end
+
+    local skipped = 0
+
+    local function add_resolutions(next)
+      local block_paths = vim.tbl_keys(blocks)
+
+      if #block_paths == 0 then
+        return next()
+      end
+
+      local diff = { "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff" }
+      vim.list_extend(diff, { "--no-textconv", "--unified=0" })
+      if after then
+        -- the index is review: diff the trees. -R --cached would swap a/ and b/ in the headers.
+        vim.list_extend(diff, { review, after })
+      end
+      table.insert(diff, "--")
+
+      step(vim.list_extend(diff, block_paths), function(d)
+        local parts = {}
+
+        for _, f in ipairs(parse_diff(d)) do
+          local regions = blocks[diff_path(f.header) or ""]
+          local delta, kept = 0, {}
+
+          for _, h in ipairs(f.hunks) do
+            local r = diff_regions("\n" .. h.head)[1]
+            -- no regions: the header path is not a key of blocks (not parsed, or quoted
+            -- by git, such as "t\303\251.txt"). Keep all hunks: the whole file is staged.
+            local touches = not regions
+              or vim.iter(regions):any(function(b)
+                return overlaps(r[1], r[2], b[1], b[2])
+              end)
+
+            if touches then
+              local head
+              head, delta = renumber(h.head, delta)
+              table.insert(kept, head .. table.concat(h.body))
+            else
+              skipped = skipped + 1
+            end
+          end
+
+          if #kept > 0 then
+            table.insert(parts, f.header .. table.concat(kept))
+          end
+        end
+
+        if #parts == 0 then
+          return next()
+        end
+
+        local patch = vim.fn.tempname()
+        write_file(patch, table.concat(parts))
+
+        step({ "apply", "--cached", "--unidiff-zero", patch }, function()
+          os.remove(patch)
+          next()
+        end)
+      end)
+    end
+
+    step({ "read-tree", review }, function()
+      scan(1, function()
+        add_whole(function()
+          add_resolutions(function()
+            step({ "write-tree" }, function(tree)
+              local from = after and "the next pull of the chain" or "disk"
+              Logger.info(("staging the resolution from %s for:\n%s"):format(from, list), CTX)
+              local fmt = "%d edit(s) made after the pull in conflicted files stay unstaged"
+              local note = skipped > 0 and fmt:format(skipped) or nil
+              done(vim.trim(tree), nil, note)
+            end)
+          end)
+        end)
+      end)
+    end)
+  end
+
+  ---@param rev string? tree-ish to search, nil = the files on disk
+  ---@param paths string[]
+  ---@param cb2 fun(hits: string[]?, err: string?) the paths with conflict markers
+  local function grep_markers(rev, paths, cb2)
+    local grep = rev and { "--literal-pathspecs", "grep", "-lzE", MARKER_RE, rev, "--" }
+      or { "--literal-pathspecs", "grep", "--untracked", "-lzE", MARKER_RE, "--" }
+
+    git(vim.list_extend(grep, paths), target.path, function(g)
+      if g.code == 1 then
+        return cb2({})
+      elseif g.code ~= 0 then
+        return cb2(nil, vim.trim(g.stderr or ""))
+      end
+
+      local hits = vim.split(g.stdout, "\0", { plain = true, trimempty = true })
+      cb2(vim.tbl_map(function(hit)
+        -- a tree-ish prefixes each path with "<tree-ish>:"
+        return rev and hit:sub(#rev + 2) or hit
+      end, hits))
+    end)
+  end
+
+  if after then
+    local names = { "diff", "--name-only", "-z", point.sha .. "^{tree}", review }
+    return git(names, target.path, function(n)
+      if n.code ~= 0 then
+        return cb(nil, vim.trim(n.stderr or ""))
+      end
+
+      local changed = vim.split(n.stdout, "\0", { plain = true, trimempty = true })
+      if #changed == 0 then
+        return cb(review)
+      end
+
+      grep_markers(review, changed, function(paths, err)
+        if not paths then
+          return cb(nil, err)
+        end
+
+        if #paths == 0 then
+          return cb(review)
+        end
+
+        grep_markers(after, paths, function(left, lerr)
+          if not left then
+            return cb(nil, lerr)
+          end
+
+          if #left > 0 then
+            local msg = "Before the next pull, the pull of %s still had conflict markers in:\n%s"
+            return cb(nil, msg:format(point.branch, table.concat(left, "\n")))
+          end
+
+          resolve(paths)
+        end)
+      end)
+    end)
+  end
+
   git({ "cat-file", "blob", undo_ref(target, "conflicts") }, target.path, function(conflicts)
     if conflicts.code ~= 0 then
-      return cb(point.review)
+      return cb(review)
     end
 
     local paths = vim.split(conflicts.stdout, "\0", { plain = true, trimempty = true })
-    local list = table.concat(paths, "\n")
 
     git({ "diff", "--name-only", "--diff-filter=U" }, target.path, function(u)
       local unmerged = vim.trim(u.stdout or "")
@@ -1820,144 +2123,35 @@ local function review_result(target, point, cb)
         return cb(nil, "Resolve these first:\n" .. unmerged)
       end
 
-      local markers = { "--literal-pathspecs", "grep", "--untracked", "-lE" }
-      vim.list_extend(markers, { "^(<<<<<<<|=======|>>>>>>>)([[:space:]]|$)", "--" })
-      git(vim.list_extend(markers, paths), target.path, function(g)
-        if g.code == 0 then
-          return cb(nil, "These files still have conflict markers:\n" .. vim.trim(g.stdout))
-        elseif g.code ~= 1 then
-          return cb(nil, vim.trim(g.stderr or ""))
+      grep_markers(nil, paths, function(left, err)
+        if not left then
+          return cb(nil, err)
         end
 
-        local idx = vim.fn.tempname()
-        local env = { GIT_INDEX_FILE = idx }
-
-        local function done(tree, err, note)
-          os.remove(idx)
-          cb(tree, err, note)
+        if #left > 0 then
+          return cb(nil, "These files still have conflict markers:\n" .. table.concat(left, "\n"))
         end
 
-        local function step(args, next, stdin)
-          git(args, target.path, function(r)
-            if r.code ~= 0 then
-              return done(nil, vim.trim(r.stderr or ""))
-            end
-
-            next(r.stdout or "")
-          end, env, stdin)
-        end
-
-        local blocks, whole = {}, {}
-        local function scan(i, next)
-          local path = paths[i]
-          if not path then
-            return next()
-          end
-
-          git({ "cat-file", "blob", point.review .. ":" .. path }, target.path, function(b)
-            local found = b.code == 0 and marker_blocks(b.stdout) or {}
-            if #found > 0 then
-              blocks[path] = found
-            else
-              table.insert(whole, path)
-            end
-
-            scan(i + 1, next)
-          end)
-        end
-
-        local function add_whole(next)
-          if #whole == 0 then
-            return next()
-          end
-
-          local add = { "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-" }
-          table.insert(add, "--pathspec-file-nul")
-          step(add, next, table.concat(whole, "\0"))
-        end
-
-        local skipped = 0
-        local function add_resolutions(next)
-          local block_paths = vim.tbl_keys(blocks)
-
-          if #block_paths == 0 then
-            return next()
-          end
-
-          local diff = { "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff" }
-          vim.list_extend(diff, { "--no-textconv", "--unified=0", "--" })
-          step(vim.list_extend(diff, block_paths), function(d)
-            local parts = {}
-
-            for _, f in ipairs(parse_diff(d)) do
-              local regions = blocks[diff_path(f.header) or ""]
-              local delta, kept = 0, {}
-
-              for _, h in ipairs(f.hunks) do
-                local r = diff_regions("\n" .. h.head)[1]
-                -- no regions: the header path is not a key of blocks (not parsed, or quoted
-                -- by git, such as "t\303\251.txt"). Keep all hunks: the whole file is staged.
-                local touches = not regions
-                  or vim.iter(regions):any(function(b)
-                    return overlaps(r[1], r[2], b[1], b[2])
-                  end)
-
-                if touches then
-                  local head
-                  head, delta = renumber(h.head, delta)
-                  table.insert(kept, head .. table.concat(h.body))
-                else
-                  skipped = skipped + 1
-                end
-              end
-
-              if #kept > 0 then
-                table.insert(parts, f.header .. table.concat(kept))
-              end
-            end
-
-            if #parts == 0 then
-              return next()
-            end
-
-            local patch = vim.fn.tempname()
-            write_file(patch, table.concat(parts))
-
-            step({ "apply", "--cached", "--unidiff-zero", patch }, function()
-              os.remove(patch)
-              next()
-            end)
-          end)
-        end
-
-        step({ "read-tree", point.review }, function()
-          scan(1, function()
-            add_whole(function()
-              add_resolutions(function()
-                step({ "write-tree" }, function(tree)
-                  Logger.info("staging the resolution from disk for:\n" .. list, CTX)
-                  local fmt = "%d edit(s) made after the pull in conflicted files stay unstaged"
-                  local note = skipped > 0 and fmt:format(skipped) or nil
-                  done(vim.trim(tree), nil, note)
-                end)
-              end)
-            end)
-          end)
-        end)
+        resolve(paths)
       end)
     end)
   end)
 end
 
---- After a review pull: stage the pulled code (the review result minus the files before the pull).
---- The files on disk do not change. When a pulled hunk conflicts with what it is staged on, the
---- pulled side wins. A current limitation is that this hunk can then also stage some unstaged lines
---- next to it.
+--- After a review pull: stage the pulled code. The files on disk do not change. When a pulled hunk
+--- conflicts with what it is staged on, the pulled side wins. -> A current limitation is that this
+--- hunk can then also stage some unstaged lines next to it.
+---
 --- If the review pull had conflicts, your resolution of each conflict block is staged from disk.
 --- Other changes that you made to these files after the pull stay unstaged, except on lines next
 --- to a block.
---- - default: the index is HEAD + the pulled code. Staging from before the pull is saved, so
+---
+--- opts:
+--- - `default`: the index is HEAD + the pulled code. Staging from before the pull is saved, so
 --- restore_staging_after_review puts it back after you commit.
+---
+--- - `all`: the review pulls on the same HEAD are a chain. Stage the code of each of them, one pull
+--- after the other.
 ---@param opts? StageReviewOpts
 function M.stage_review(opts)
   opts = opts or {}
@@ -1971,58 +2165,96 @@ function M.stage_review(opts)
         return notify("The last pull was not a review pull", vim.log.levels.WARN)
       end
 
-      review_result(target, point, function(theirs, err, note)
-        if not theirs then
-          return notify(
-            "Could not stage the pulled code, nothing changed:\n" .. err,
-            vim.log.levels.ERROR
-          )
+      local function fail(err)
+        notify("Could not stage the pulled code, nothing changed:\n" .. err, vim.log.levels.ERROR)
+      end
+
+      ---@param next fun(points: UndoPoint[]) the pulls to stage, the first pull first
+      local function with_points(next)
+        if not opts.all then
+          return next({ point })
         end
 
-        local name = label(target)
-        local staging = point.parents[2]
-        local ours = opts.with_staged and staging and staging .. "^{tree}" or "HEAD^{tree}"
-
-        local args = {
-          "merge-tree",
-          "--write-tree",
-          "--name-only",
-          "-X",
-          "theirs",
-          "--merge-base=" .. point.ref .. "^{tree}",
-          ours,
-          theirs,
-        }
-
-        git(args, target.path, function(m)
-          local lines = vim.split(m.stdout or "", "\n", { plain = true })
-
-          if m.code ~= 0 then
-            -- 1: conflicts that -X theirs can't resolve, for example a file the pull changed that
-            -- is not in what it is staged on (a new file we did not stage)
-            local files = {}
-
-            for i = 2, #lines do
-              if lines[i] == "" then
-                break
-              end
-              table.insert(files, lines[i])
-            end
-
-            local why = m.code == 1
-                and "-X theirs could not resolve these conflicts:\n" .. table.concat(files, "\n")
-              or vim.trim(m.stderr or "")
-
-            return notify(
-              "Could not stage the pulled code, nothing changed:\n" .. why,
-              vim.log.levels.ERROR
-            )
+        return read_chain(target, point, function(points, err)
+          if not points then
+            return fail(err)
           end
 
+          next(points)
+        end)
+      end
+
+      with_points(function(points)
+        local staging = points[1].parents[2]
+        local ours = opts.with_staged and staging and staging .. "^{tree}" or "HEAD^{tree}"
+        local notes = {}
+
+        ---@param i integer
+        ---@param tree string tree-ish
+        ---@param next fun(tree: string)
+        local function add_pull(i, tree, next)
+          local p = points[i]
+          if not p then
+            return next(tree)
+          end
+
+          local after = points[i + 1] and points[i + 1].sha .. "^{tree}"
+
+          review_result(target, p, after, function(theirs, err, note)
+            if not theirs then
+              return fail(err)
+            end
+
+            table.insert(notes, note)
+
+            -- the pulled code: what the pull changed from the files right before it
+            local args = {
+              "merge-tree",
+              "--write-tree",
+              "--name-only",
+              "-X",
+              "theirs",
+              "--merge-base=" .. p.sha .. "^{tree}",
+              tree,
+              theirs,
+            }
+
+            git(args, target.path, function(m)
+              local lines = vim.split(m.stdout or "", "\n", { plain = true })
+
+              if m.code ~= 0 then
+                -- Current limitation: code 1: conflicts that -X theirs can't resolve. -X theirs
+                -- only picks between lines, not files. For example, the pull changed a new file
+                -- that we did not stage: the file is in base and theirs but not in ours, so it is
+                -- modify/delete. TODO: prio4: find workaround (prompt to stage ?)
+                local files = {}
+
+                for j = 2, #lines do
+                  if lines[j] == "" then
+                    break
+                  end
+                  table.insert(files, lines[j])
+                end
+
+                local unresolved = "-X theirs could not resolve these conflicts:\n"
+                  .. table.concat(files, "\n")
+                return fail(m.code == 1 and unresolved or vim.trim(m.stderr or ""))
+              end
+
+              add_pull(i + 1, lines[1], next)
+            end)
+          end)
+        end
+
+        add_pull(1, ours, function(tree)
+          local name = label(target)
           local what = "Staging the pulled code in " .. name
+          local code = #points == 1 and "the pulled code"
+            or ("the code of the %d review pulls on HEAD"):format(#points)
+          local note = #notes > 0 and table.concat(notes, "\n") or nil
 
           local function stage()
-            restore_staging(target, lines[1], function(r)
+            restore_staging(target, tree, function(r)
               if r.code ~= 0 then
                 return notify(
                   what .. " failed:\n" .. vim.trim(r.stderr or ""),
@@ -2031,8 +2263,10 @@ function M.stage_review(opts)
               end
 
               local msg = opts.with_staged
-                  and "Staged the pulled code on top of your pre-pull staging"
-                or "Staged only the pulled code. After you commit, restore_staging_after_review"
+                  and ("Staged %s on top of your pre-pull staging"):format(code)
+                or ("Staged only %s. After you commit, `restore_staging_after_review`"):format(
+                    code
+                  )
                   .. " puts your staging from before the pull back"
 
               notify(msg .. ". Check git diff --cached" .. (note and "\n" .. note or ""))

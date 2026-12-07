@@ -432,12 +432,18 @@ end, { desc = "Send review + clip LLM prompt", icon = llm_icon })
 -- After a review pull: stage only the pulled code (our staging is saved for <leader>ig)
 map("n", "<leader>ia", function()
   require("scripts.ux.worktrees.llm-worktreemerge").stage_review()
-end, { desc = "Stage only reviewed LLM code", icon = llm_icon })
+end, { desc = "Stage last reviewed LLM pull", icon = llm_icon })
 
 -- After a review pull: stage the pulled code on top of our staging from before the pull
 map("n", "<leader>iA", function()
   require("scripts.ux.worktrees.llm-worktreemerge").stage_review({ with_staged = true })
-end, { desc = "Stage reviewed + prior staging", icon = llm_icon })
+end, { desc = "Stage last review AND prior", icon = llm_icon })
+
+-- Same as <leader>ia, but stage the code of all review pulls on HEAD, not only the last one.
+-- Edits made between the pulls stay unstaged.
+map("n", "<leader>ie", function()
+  require("scripts.ux.worktrees.llm-worktreemerge").stage_review({ all = true })
+end, { desc = "Stage whole review pull chain", icon = llm_icon })
 
 -- After committing what stage_review staged: put our staging from before the review pull back on
 map("n", "<leader>ig", function()
