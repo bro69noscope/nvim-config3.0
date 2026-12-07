@@ -903,7 +903,7 @@ local function save_undo(p, tree, review, cb)
       local function save(parents)
         local args = vim.list_extend({ "commit-tree", tree, "-p", "HEAD" }, parents)
         if prev then
-          -- this parent is only so that git gc keeps the chain
+          -- this parent is only here so that git gc keeps the chain
           vim.list_extend(args, { "-p", prev })
         end
         vim.list_extend(args, { "-m", msg })
@@ -930,7 +930,6 @@ local function save_undo(p, tree, review, cb)
   end)
 end
 
---- Record what this pull brought in (p.llm_sha, or llm's HEAD), the base of the next pull
 ---@param p Pull
 local function record_pulled(p)
   local target, llm, llm_sha = p.target, p.llm, p.llm_sha
@@ -961,8 +960,6 @@ local function record_pulled(p)
   end)
 end
 
---- Merge the worktree into target (the cwd's worktree) starting from the previous pull: only what
---- changed in the worktree since then comes in, and target's own edits stay.
 ---@param p Pull
 ---@param base CommitSha what the previous pull brought in, or the common commit
 local function pull_from_base(p, base)
