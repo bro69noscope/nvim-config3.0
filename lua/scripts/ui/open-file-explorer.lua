@@ -8,7 +8,10 @@ M.open_main_explorer = function()
     local current_win = vim.api.nvim_get_current_win()
     require("modules.snacks.picker.explorer.open-with-flags").toggle()
     vim.defer_fn(function()
-      vim.api.nvim_set_current_win(current_win) -- No other way to set current window after snacks explorer opens
+      if not vim.api.nvim_win_is_valid(current_win) then
+        return
+      end
+      vim.api.nvim_set_current_win(current_win)
     end, 0)
   end
 end
